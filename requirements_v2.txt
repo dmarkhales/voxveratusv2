@@ -1,0 +1,26 @@
+# VoxVeratus v2 - Open Source Tech Stack Requirements
+# Target: 30-60s processing for 167s audio
+
+# Core ML Libraries
+torch==2.3.0+cu121
+torchaudio==2.3.0+cu121
+transformers==4.40.2
+
+# Open Source Models
+faster-whisper==1.0.2
+speechbrain==1.0.0
+
+# LLM Integration
+ollama
+
+# Audio Processing
+librosa==0.10.2
+soundfile==0.13.1
+
+# Utilities
+numpy==1.26.4
+asyncio
+pathlib
+logging
+json
+re

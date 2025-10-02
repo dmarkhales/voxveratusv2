@@ -1,0 +1,51 @@
+# Large model files and caches
+*.bin
+*.ckpt
+*.safetensors
+*.tar
+*.tar.gz
+*.zip
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+
+# Virtual environment
+venv_v2/
+env/
+.env
+
+# Model caches
+HuggingFaceCache/
+OllamaCache/
+TorchCache/
+SpeechBrainCache/
+.cache/
+
+# Temporary files
+*.tmp
+*.temp
+preprocessed.wav
+temp_*.wav
+
+# Logs
+*.log
+voxveratus.log
+
+# Config with sensitive data
+*_private.json
+
+# Audio test files (can be large)
+*.wav
+*.mp3
+*.m4a
+*.flac
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

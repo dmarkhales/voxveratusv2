@@ -1,5 +1,5 @@
 {
-  "cache_dir": "C:\\Users\\dmark\\AppData\\Roaming\\VoxVeratus",
+  "cache_dir": "%APPDATA%\\VoxVeratus",
   "summarization_model": "t5-small",
   "extraction_model": "llama3:8b",
   "language": "en"

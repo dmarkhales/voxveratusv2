@@ -35,6 +35,7 @@ os.environ["TORCH_HOME"] = str(DEFAULT_CACHE_DIR / "TorchCache")
 os.environ["TMPDIR"] = str(DEFAULT_CACHE_DIR / "Temp")
 os.environ["TEMP"] = str(DEFAULT_CACHE_DIR / "Temp")
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"  # Disable symlinks for Windows compatibility
 os.makedirs(os.environ["TMPDIR"], exist_ok=True)
 
 # Configure logging to both console and file
@@ -65,7 +66,10 @@ class VoxVeratusEngineV2:
         
         # Load or create config
         self.config = self._load_config(config_path)
-        self.cache_dir = Path(self.config.get("cache_dir", DEFAULT_CACHE_DIR))
+        cache_dir_raw = self.config.get("cache_dir", DEFAULT_CACHE_DIR)
+        # Expand environment variables in cache path
+        cache_dir_expanded = os.path.expandvars(str(cache_dir_raw))
+        self.cache_dir = Path(cache_dir_expanded)
         os.environ["HF_HOME"] = str(self.cache_dir / "HuggingFaceCache")
         os.environ["OLLAMA_MODELS"] = str(self.cache_dir / "OllamaCache")
         os.environ["TORCH_HOME"] = str(self.cache_dir / "TorchCache")
@@ -97,6 +101,15 @@ class VoxVeratusEngineV2:
         
         logger.info("Loading SpeechBrain ECAPA-VOXCELEB...")
         try:
+            # Fix Windows symlink issues with SpeechBrain
+            import speechbrain.utils.fetching
+            
+            # Monkey patch to force COPY strategy (avoids Windows symlink permission issues)
+            original_link_with_strategy = speechbrain.utils.fetching.link_with_strategy
+            def patched_link_with_strategy(src, dst, strategy):
+                return original_link_with_strategy(src, dst, speechbrain.utils.fetching.LocalStrategy.COPY)
+            speechbrain.utils.fetching.link_with_strategy = patched_link_with_strategy
+            
             self.diar_model = SpeakerRecognition.from_hparams(
                 source="speechbrain/spkrec-ecapa-voxceleb",
                 savedir=str(self.cache_dir / "SpeechBrainCache"),

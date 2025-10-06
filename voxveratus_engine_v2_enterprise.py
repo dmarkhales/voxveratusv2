@@ -156,7 +156,8 @@ class VoxVeratusEngineV2:
             "cache_dir": str(DEFAULT_CACHE_DIR),
             "summarization_model": "t5-small",
             "extraction_model": "llama3:8b",
-            "language": "en"
+            "language": "en",
+            "verbosity": "verbose"  # concise, verbose, ultra
         }
         try:
             if config_path.exists():
@@ -344,7 +345,54 @@ class VoxVeratusEngineV2:
             }
         }
     
-    async def extract_key_points(self, transcript: str) -> str:
+    async def extract_key_points(self, transcript: str, verbosity: str = "verbose") -> str:
+        """Domain-agnostic abstractive summary: Adaptive length/depth"""
+        word_count = len(transcript.split())
+        if word_count < 100:
+            return "Brief exchange: " + re.sub(r'\s+', ' ', transcript).strip() + "."
+        
+        transcript = re.sub(r'\s+', ' ', transcript).strip()[:3500]  # Buffer for ultra
+        
+        # Scale by verbosity
+        if verbosity == "concise":
+            max_words = 100
+            structure = "Single paragraph: Core flow and outcomes."
+        elif verbosity == "verbose":
+            max_words = 250
+            structure = "- Overview: Scene/themes.\n- Key Exchanges: 3-4 highlights.\n- Outcomes: Decisions/inferences."
+        else:  # ultra
+            max_words = 450
+            structure = "- Overview: Full arc.\n- Themes: 4-6 bullets.\n- Risks/Opps: Deductions.\n- Next Steps: 3+ insights."
+        
+        prompt = f"""You are a versatile meeting summarizer for ANY business/topic (tech, sales, strategy, casual—adapt seamlessly). Paraphrase the ENTIRE transcript into an abstractive summary ({max_words} words max)—no quotes, infer implications/themes. Ground in text; be insightful/neutral.
+
+{structure}
+
+Transcript ({word_count} words, any domain): {transcript}
+
+Output ONLY the structured summary—no extras."""
+
+        logger.info(f"Starting versatile summary (verbosity: {verbosity}, {word_count} words)...")
+        start_time = time.time()
+        
+        try:
+            import ollama
+            response = ollama.chat(
+                model=self.extraction_model,
+                messages=[{'role': 'user', 'content': prompt}],
+                options={'num_gpu': -1, 'temperature': 0.4, 'num_ctx': 8192}  # Room for ultra
+            )
+            
+            summary = response['message']['content'].strip()
+            summary = re.sub(r'\n+', '\n', summary).strip()  # Clean lines
+            
+            summary_time = time.time() - start_time
+            logger.info(f"✅ Summary: {len(summary.split())} words in {summary_time:.2f}s")
+            return summary
+            
+        except Exception as e:
+            logger.error(f"Summarization failed: {e}")
+            return transcript[:250].strip() + "..."
         """Chunked summarization for long transcripts"""
         logger.info(f"Enhanced summarizing {len(transcript.split())} words...")
         start_time = time.time()
@@ -404,7 +452,109 @@ class VoxVeratusEngineV2:
             return transcript[:500] + "..."
     
     @backoff.on_exception(backoff.expo, Exception, max_tries=3, max_time=30)
-    async def extract_action_items(self, transcript: str) -> List[Dict[str, str]]:
+    async def extract_action_items(self, transcript: str, verbosity: str = "verbose") -> List[Dict[str, str]]:
+        """Universal extraction: Any domain, scaled exhaustiveness"""
+        transcript = re.sub(r'\s+', ' ', transcript).strip()
+        word_count = len(transcript.split())
+        
+        # Scale target count
+        if verbosity == "concise":
+            target_min = 1
+            max_items = 3
+        elif verbosity == "verbose":
+            target_min = 3
+            max_items = 8
+        else:
+            target_min = 5
+            max_items = 15
+        
+        prompt = f"""You are a universal action extractor for ALL meetings/transcripts (business, creative, tech, sales—extract without bias). Scan ENTIRE text for EVERY task/request/follow-up. For shorts, infer boldly; aim for {target_min}-{max_items} items.
+
+RULES:
+- Owner: Exact/implied (e.g., 'Jonathan', 'Team').
+- Action: Actionable phrase (e.g., 'Draft thesis on program impacts').
+- Due: Stated or null.
+- Format: STRICT JSON array: [{{"owner": "...", "action": "...", "due": "..." or null}}]
+
+EXAMPLES (diverse domains):
+- Tech: "Jonathan asks Mark to write a master thesis on takeaways." → [{{"owner": "Mark", "action": "Draft master's thesis on program takeaways", "due": null}}]
+- Sales: "Team needs to follow up with client by Friday." → [{{"owner": "Team", "action": "Follow up with client", "due": "Friday"}}]
+- Strategy: "Clarissa to review Q3 goals next week." → [{{"owner": "Clarissa", "action": "Review Q3 goals", "due": "next week"}}]
+- Creative: "Brainstorm session—assign ideation to designers." → [{{"owner": "Designers", "action": "Ideate new concepts", "due": null}}]
+
+Transcript ({word_count} words, any theme): {transcript}
+
+Output ONLY the JSON array."""
+
+        logger.info(f"Universal extraction (verbosity: {verbosity}, {word_count} words)...")
+        start_time = time.time()
+        
+        try:
+            response = ollama.chat(
+                model=self.extraction_model,
+                messages=[{'role': 'user', 'content': prompt}],
+                options={'num_gpu': -1, 'temperature': 0.05, 'num_ctx': 8192}
+            )
+            
+            content = response['message']['content'].strip()
+            logger.info(f"Response preview: {content[:150]}...")
+            
+            json_match = re.search(r'\[.*\]', content, re.DOTALL)
+            if json_match:
+                parsed = json.loads(json_match.group(0))
+                if isinstance(parsed, list):
+                    # Filter + boost if low
+                    valid_items = [item for item in parsed if item.get('owner', '').lower() != 'none' and len(item.get('action', '')) > 5]
+                    if len(valid_items) < target_min and word_count < 500:
+                        boost_prompt = f"{prompt}\n\nShort/lean—extract {target_min} implied actions (requests as tasks)."
+                        boost_response = ollama.chat(
+                            model=self.extraction_model, 
+                            messages=[{'role': 'user', 'content': boost_prompt}], 
+                            options={'temperature': 0.05, 'num_ctx': 8192}
+                        )
+                        boost_content = boost_response['message']['content'].strip()
+                        boost_json = re.search(r'\[.*\]', boost_content, re.DOTALL)
+                        if boost_json:
+                            boost_parsed = json.loads(boost_json.group(0))
+                            if isinstance(boost_parsed, list):
+                                for item in boost_parsed:
+                                    if (item.get('owner', '').lower() != 'none' and len(item.get('action', '')) > 5 and
+                                        f"{item['owner']}-{item['action']}" not in {f"{v['owner']}-{v['action']}" for v in valid_items}):
+                                        valid_items.append(item)
+                    
+                    extraction_time = time.time() - start_time
+                    logger.info(f"✅ {len(valid_items)} actions in {extraction_time:.2f}s")
+                    return valid_items[:max_items]
+            
+            # Fallback: Domain-agnostic regex
+            logger.warning("JSON failed; universal scan")
+            action_items = []
+            patterns = [
+                r'(\w+(?:\s+\w+)?)\s+(?:asks|proposes|needs|will|to|should|assigns)\s+(.+?)(?:\s+(?:by|for|on|at|next)\s+(.+?))?(?=\.|,|$)',
+                r'(?:I|we|team)\s+(?:ask|propose|need to|will|assign)\s+(.+?)(?:\s+(?:by|for|on|at|next)\s+(.+?))?(?=\.|,|$)'
+            ]
+            for pattern in patterns:
+                matches = re.finditer(pattern, transcript, re.IGNORECASE)
+                for match in matches:
+                    groups = [g.strip().rstrip('.').rstrip(',') for g in match.groups() if g]
+                    if len(groups) >= 2:
+                        owner = groups[0] if len(groups) > 2 else 'Team'
+                        action = groups[1].capitalize()
+                        due = groups[2] if len(groups) > 2 else None
+                        if len(action) > 8:
+                            action_items.append({"owner": owner, "action": action, "due": due})
+            
+            # Dedupe
+            seen = set()
+            unique = [item for item in action_items if f"{item['owner']}-{item['action']}" not in seen and not seen.add(f"{item['owner']}-{item['action']}")]
+            
+            extraction_time = time.time() - start_time
+            logger.info(f"✅ Fallback: {len(unique)} actions in {extraction_time:.2f}s")
+            return unique[:max_items]
+            
+        except Exception as e:
+            logger.error(f"Extraction failed: {e}")
+            return []
         """Exhaustive, grounded extraction: Full transcript scan with structured format"""
         # Clean & feed full (Llama3 handles ~5000 tokens)
         transcript = re.sub(r'\s+', ' ', transcript).strip()
@@ -592,8 +742,8 @@ Transcript: {transcript}"""
             return transcription_result
         
         start = time.time()
-        key_points_task = self.extract_key_points(transcription_result["transcript"])
-        action_items_task = self.extract_action_items(transcription_result["transcript"])
+        key_points_task = self.extract_key_points(transcription_result["transcript"], verbosity=self.config.get("verbosity", "verbose"))
+        action_items_task = self.extract_action_items(transcription_result["transcript"], verbosity=self.config.get("verbosity", "verbose"))
         key_points, action_items = await asyncio.gather(key_points_task, action_items_task)
         parallel_time = time.time() - start
         logger.info(f"Parallel processing took: {parallel_time:.2f}s")

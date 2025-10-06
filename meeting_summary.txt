@@ -1,0 +1,18 @@
+
+MEETING ANALYSIS REPORT
+Duration: 2:47 | Processed in: 76s | Speakers: 2
+
+KEY INSIGHTS:
+• 384 total words spoken
+• 15 positive, 10 negative sentiment segments
+• Average sentiment: 0.992 (highly positive)
+
+SUMMARY:
+a master thesis on the takeaways of what this program is and how it will benefit humanity and society as a whole will be a great dissertation on why it failed so epically, right? that's right, Mark. a huge master thesis, right, that will be an awesome dissertation . you're going to talk about not why the program failed, but on its major success .
+
+ACTION ITEMS:
+1. Mark: Test out transcribe program
+2. Jon: Turn transcript into MP3
+3. Jon: Deliver MP3 to Mark
+4. Mark: Feed MP3 into program
+5. Mark: Complete unknown action (not specified in transcript)

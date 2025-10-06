@@ -60,7 +60,7 @@ class VoxVeratusEngineV2:
     - Target: 40-50s for 167s audio, portable across Windows systems
     """
     
-    def __init__(self, config_path: str = CONFIG_FILE, summarization_model: str = "t5-small", extraction_model: str = "llama3:8b"):
+    def __init__(self, config_path: str = CONFIG_FILE, summarization_model: str = "knkarthick/MEETING-SUMMARY-BART-LARGE-XSUM-SAMSUM-DIALOGSUM-AMI", extraction_model: str = "llama3:8b"):
         """Initialize engine with portable config and hardware detection"""
         logger.info("🚀 Initializing VoxVeratus v2 Enterprise for portable use...")
         
@@ -119,19 +119,23 @@ class VoxVeratusEngineV2:
             logger.warning(f"SpeechBrain diarization failed to load: {e}")
             self.diar_model = None
         
-        logger.info(f"Loading {summarization_model} for summarization...")
+        logger.info("Loading meeting-tuned BART for summarization...")
         device_id = 0 if self.device == "cuda" else -1
         try:
             self.summarizer = pipeline(
                 "summarization",
-                model=summarization_model,
+                model=summarization_model,  # Meeting-tuned BART
                 device=device_id
             )
-            self.tokenizer = AutoTokenizer.from_pretrained(summarization_model)
+            logger.info("✅ Meeting-tuned BART loaded successfully")
         except Exception as e:
-            logger.error(f"Failed to load {summarization_model}: {e}. Using t5-small.")
-            self.summarizer = pipeline("summarization", model="t5-small", device=device_id)
-            self.tokenizer = AutoTokenizer.from_pretrained("t5-small")
+            logger.error(f"Failed to load meeting BART: {e}. Falling back to bart-large-cnn.")
+            try:
+                self.summarizer = pipeline("summarization", model="facebook/bart-large-cnn", device=device_id)
+            except Exception as e2:
+                logger.error(f"BART fallback failed: {e2}. Using t5-small.")
+                self.summarizer = pipeline("summarization", model="t5-small", device=device_id)
+                self.tokenizer = AutoTokenizer.from_pretrained("t5-small")
         
         logger.info("Loading sentiment analyzer...")
         self.sentiment_analyzer = pipeline(
@@ -341,36 +345,65 @@ class VoxVeratusEngineV2:
         }
     
     async def extract_key_points(self, transcript: str) -> str:
-        """Enhanced summarization with proper tokenization"""
-        if len(transcript.split()) < 10:
-            return "No summary: transcript too short"
-        
-        tokens = self.tokenizer(transcript, truncation=True, max_length=400, return_tensors="pt")
-        transcript = self.tokenizer.decode(tokens.input_ids[0], skip_special_tokens=True)
-        
-        word_count = len(transcript.split())
-        max_length = min(300, max(50, word_count // 2))
-        min_length = min(20, max_length // 2)
-        
-        logger.info(f"Enhanced summarizing {word_count} words...")
+        """Chunked summarization for long transcripts"""
+        logger.info(f"Enhanced summarizing {len(transcript.split())} words...")
         start_time = time.time()
         
+        if len(transcript.split()) < 50:  # Skip if too short
+            return transcript[:200] + "..."
+        
         try:
-            result = self.summarizer(
-                transcript,
-                max_length=max_length,
-                min_length=min_length,
-                do_sample=False
+            # Chunk into ~500-word sections (BART max ~1024 tokens)
+            words = transcript.split()
+            chunks = [' '.join(words[i:i+500]) for i in range(0, len(words), 500)]
+            summaries = []
+            
+            logger.info(f"Processing {len(chunks)} chunks for comprehensive summary...")
+            
+            for i, chunk in enumerate(chunks):
+                logger.info(f"Summarizing chunk {i+1}/{len(chunks)} ({len(chunk.split())} words)...")
+                try:
+                    result = self.summarizer(
+                        chunk,
+                        max_length=120,  # Tighter for meeting focus
+                        min_length=40,
+                        do_sample=False,
+                        truncation=True
+                    )
+                    summaries.append(f"Section {i+1}: {result[0]['summary_text']}")
+                except Exception as e:
+                    logger.warning(f"Chunk {i+1} summarization failed: {e}")
+                    summaries.append(chunk[:120] + "...")
+            
+            # Fuse chunks for coherent summary
+            fused = ' '.join(summaries)
+            logger.info(f"Fusing {len(summaries)} sections for final summary...")
+            
+            # Final abstractive pass for meeting coherence
+            final_result = self.summarizer(
+                fused,
+                max_length=200,  # Concise meeting summary
+                min_length=80,
+                do_sample=False,
+                truncation=True
             )
-            summary = result[0]["summary_text"]
+            final_summary = final_result[0]["summary_text"]
+            
+            # Post-process: Clean meeting artifacts
+            import re
+            final_summary = re.sub(r'^\w+:\s*"', '', final_summary)  # Remove speaker quotes
+            final_summary = re.sub(r'\s+', ' ', final_summary).strip()  # Normalize spacing
+            else:
+                final_summary = full_summary
+            
+            summary_time = time.time() - start_time
+            logger.info(f"✅ Enhanced summarization complete in {summary_time:.2f}s")
+            return final_summary
+            
         except Exception as e:
-            logger.warning(f"Summarization failed: {e}, returning raw transcript")
-            summary = transcript[:max_length]
-        
-        summary_time = time.time() - start_time
-        logger.info(f"✅ Enhanced summarization complete in {summary_time:.2f}s")
-        
-        return summary
+            logger.error(f"Enhanced summarization failed: {e}")
+            # Fallback to simple truncation
+            return transcript[:500] + "..."
     
     @backoff.on_exception(backoff.expo, Exception, max_tries=3, max_time=30)
     async def extract_action_items(self, transcript: str) -> List[Dict[str, str]]:

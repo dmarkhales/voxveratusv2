@@ -393,8 +393,6 @@ class VoxVeratusEngineV2:
             import re
             final_summary = re.sub(r'^\w+:\s*"', '', final_summary)  # Remove speaker quotes
             final_summary = re.sub(r'\s+', ' ', final_summary).strip()  # Normalize spacing
-            else:
-                final_summary = full_summary
             
             summary_time = time.time() - start_time
             logger.info(f"✅ Enhanced summarization complete in {summary_time:.2f}s")
@@ -407,8 +405,133 @@ class VoxVeratusEngineV2:
     
     @backoff.on_exception(backoff.expo, Exception, max_tries=3, max_time=30)
     async def extract_action_items(self, transcript: str) -> List[Dict[str, str]]:
-        """Enhanced action item extraction with GPU acceleration and retries"""
-        transcript = ' '.join(transcript.split()[:200])
+        """Exhaustive, grounded extraction: Full transcript scan with structured format"""
+        # Clean & feed full (Llama3 handles ~5000 tokens)
+        transcript = re.sub(r'\s+', ' ', transcript).strip()
+        
+        prompt = f"""You are an exhaustive meeting action item extractor for real estate/property discussions. Scan the ENTIRE transcript and pull EVERY explicit/implied task, follow-up, decision, or responsibility. Ignore chit-chat or non-actions.
+
+CRITICAL RULES:
+- Extract 5-10 items minimum if content exists—be thorough, no omissions.
+- Owner: Exact name from transcript (e.g., 'Mike', 'Sandy and Eddie', 'Team' if unclear).
+- Action: Specific, actionable phrase (e.g., 'Schedule walkthrough' not 'talk about unit').
+- Due: Exact deadline if stated (e.g., 'next week', 'end of month') or null.
+- Format: STRICT JSON array of objects: [{{"owner": "...", "action": "...", "due": "..." or null}}]
+- If truly zero actions: Empty array []—but that's rare.
+- Ground ONLY in transcript—no inventions or external knowledge.
+
+EXAMPLES (real estate/meeting style):
+- Transcript: "Mike has a walkthrough of their unit scheduled for next week." → [{{"owner": "Mike", "action": "Conduct unit walkthrough", "due": "next week"}}]
+- Transcript: "Sandy and Eddie are renewing their lease at the end of the year." → [{{"owner": "Sandy and Eddie", "action": "Renew lease", "due": "end of year"}}]
+- Transcript: "I will reach out to them and get that figured out right away." → [{{"owner": "Melody", "action": "Clarify folio responsibilities", "due": "right away"}}]
+- Transcript: "The water bill from Hazleton is due next month." → [{{"owner": "Team", "action": "Pay Hazleton water bill", "due": "next month"}}]
+- Transcript: "Chubbuck is moving out at the end of the month." → [{{"owner": "Chubbuck", "action": "Vacate unit", "due": "end of month"}}]
+- Transcript: "There is a vacancy in Hawthorne that is not coming up in Zillow." → [{{"owner": "Team", "action": "Update Hawthorne vacancy listing on Zillow", "due": null}}]
+
+Transcript: {transcript}
+
+Output ONLY the JSON array—no explanations, no extras."""
+
+        logger.info(f"Starting exhaustive {self.extraction_model} extraction...")
+        start_time = time.time()
+        
+        try:
+            response = ollama.chat(
+                model=self.extraction_model,
+                messages=[{'role': 'user', 'content': prompt}],
+                options={
+                    'num_gpu': -1,
+                    'temperature': 0.05,  # Ultra-low for fidelity
+                    'num_ctx': 4096  # Full coverage
+                }
+            )
+            
+            content = response['message']['content'].strip()
+            logger.info(f"Ollama response preview: {content[:150]}...")
+            
+            # Strict JSON extraction
+            json_match = re.search(r'\[.*\]', content, re.DOTALL)
+            if json_match:
+                parsed = json.loads(json_match.group(0))
+                if isinstance(parsed, list):
+                    # Validate & filter: No 'None' owners, actions >10 chars, dedupe
+                    valid_items = []
+                    seen = set()
+                    for item in parsed:
+                        owner = item.get('owner', '').strip()
+                        action = item.get('action', '').strip()
+                        due = item.get('due', None)
+                        if (owner.lower() != 'none' and len(action) > 10 and 
+                            f"{owner}-{action}" not in seen):
+                            seen.add(f"{owner}-{action}")
+                            valid_items.append({"owner": owner, "action": action, "due": due})
+                    
+                    # If <4, re-prompt for more (exhaustive mode)
+                    if len(valid_items) < 4 and len(transcript.split()) > 500:
+                        logger.info("Low items detected—re-prompting for exhaustiveness")
+                        re_prompt = f"{prompt}\n\nMissed some? Re-scan for ALL implied tasks (e.g., updates, payments, clarifications)."
+                        re_response = ollama.chat(
+                            model=self.extraction_model, 
+                            messages=[{'role': 'user', 'content': re_prompt}], 
+                            options={'temperature': 0.05, 'num_ctx': 4096}
+                        )
+                        re_content = re_response['message']['content'].strip()
+                        re_json_match = re.search(r'\[.*\]', re_content, re.DOTALL)
+                        if re_json_match:
+                            re_parsed = json.loads(re_json_match.group(0))
+                            if isinstance(re_parsed, list):
+                                for item in re_parsed:
+                                    owner = item.get('owner', '').strip()
+                                    action = item.get('action', '').strip()
+                                    due = item.get('due', None)
+                                    if (owner.lower() != 'none' and len(action) > 10 and 
+                                        f"{owner}-{action}" not in seen):
+                                        seen.add(f"{owner}-{action}")
+                                        valid_items.append({"owner": owner, "action": action, "due": due})
+                    
+                    extraction_time = time.time() - start_time
+                    logger.info(f"✅ Exhaustive extraction: {len(valid_items)} valid items in {extraction_time:.2f}s")
+                    return valid_items[:10]  # Cap at 10 for sanity
+            
+            # Bulletproof fallback: Direct transcript scan with enhanced patterns
+            logger.warning("JSON failed; direct transcript scan")
+            action_items = []
+            # Patterns for real estate/meetings: Owner + verb + object + optional due
+            patterns = [
+                r'(\w+(?:\s+\w+)?)\s+(?:has|will|is to|needs to|should)\s+(.+?)(?:\s+(?:by|for|on|at|next)\s+(.+?))?(?=\.|,|$|;)',
+                r'(?:I|we|team)\s+(?:will|to|need to)\s+(.+?)(?:\s+(?:by|for|on|at|next)\s+(.+?))?(?=\.|,|$|;)',  # Implied owner
+                r'(\w+(?:\s+\w+)?)\s+(?:moving|renewing|updating|paying|clarifying|fixing)\s+(.+?)(?:\s+(?:by|for|on|at|next)\s+(.+?))?(?=\.|,|$|;)'  # Domain-specific
+            ]
+            for pattern in patterns:
+                matches = re.finditer(pattern, transcript, re.IGNORECASE | re.DOTALL)
+                for match in matches:
+                    groups = [g.strip().rstrip('.').rstrip(',') for g in match.groups() if g]
+                    if len(groups) >= 2:
+                        owner = groups[0] if len(groups) > 2 else 'Team'
+                        action = groups[1].capitalize()
+                        due = groups[2] if len(groups) > 2 else None
+                        if len(action) > 8:
+                            action_items.append({"owner": owner, "action": action, "due": due})
+            
+            # Dedupe & sort by appearance
+            seen = set()
+            unique = []
+            for item in action_items:
+                key = f"{item['owner']}-{item['action']}"
+                if key not in seen:
+                    seen.add(key)
+                    unique.append(item)
+            unique.sort(key=lambda x: transcript.lower().find(x['action'].lower()))  # Chronological-ish
+            
+            extraction_time = time.time() - start_time
+            logger.info(f"✅ Fallback: {len(unique)} unique actions in {extraction_time:.2f}s")
+            return unique[:10]
+            
+        except Exception as e:
+            logger.error(f"Extraction failed: {e}")
+            return []
+    
+    async def analyze(self, audio_file: str) -> Dict[str, Any]:
         
         prompt = f"""Extract action items from transcript. Return ONLY a JSON array with "owner" and "action" fields. No explanations. Example: [{{"owner":"Person1","action":"complete task"}}]
 

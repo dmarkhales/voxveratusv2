@@ -12,6 +12,7 @@ import os
 import time
 from pathlib import Path
 import pygame
+import ollama
 from voxveratus_engine_v2_enterprise import VoxVeratusEngineV2
 from format_results import format_executive_summary, save_summary_to_file
 from audio_converter import convert_to_optimal_wav, cleanup_converted_file
@@ -43,6 +44,7 @@ class FullSidebarVoxVeratusGUI:
         self.current_segment_index = -1
         self.action_items = []  # Store editable action items
         self.seeking = False  # Track if user is actively seeking
+        self.ai_history = []  # Track AI chat for context
         self.speaker_names = {
             "SPEAKER_0": "Speaker 0", 
             "SPEAKER_1": "Speaker 1",
@@ -292,6 +294,44 @@ class FullSidebarVoxVeratusGUI:
                                     bg='#f0f0f0', padx=8, pady=5)
         action_frame.pack(fill='x', pady=(10, 0))
         
+        # Add new action item controls
+        add_frame = tk.Frame(action_frame, bg='#f0f0f0')
+        add_frame.pack(fill='x', pady=(0, 10))
+        
+        tk.Label(add_frame, text="Add New Action:", font=('Arial', 9, 'bold'), 
+                bg='#f0f0f0').pack(anchor='w')
+        
+        new_action_frame = tk.Frame(add_frame, bg='#f0f0f0')
+        new_action_frame.pack(fill='x', pady=5)
+        
+        tk.Label(new_action_frame, text="Owner:", font=('Arial', 9), 
+                bg='#f0f0f0').pack(side='left')
+        self.new_owner_var = tk.StringVar()
+        new_owner_entry = tk.Entry(new_action_frame, textvariable=self.new_owner_var, 
+                                  font=('Arial', 9), width=12)
+        new_owner_entry.pack(side='left', padx=(5, 10))
+        
+        tk.Label(new_action_frame, text="Action:", font=('Arial', 9), 
+                bg='#f0f0f0').pack(side='left')
+        self.new_action_var = tk.StringVar()
+        new_action_entry = tk.Entry(new_action_frame, textvariable=self.new_action_var, 
+                                   font=('Arial', 9), width=25)
+        new_action_entry.pack(side='left', padx=(5, 10), fill='x', expand=True)
+        
+        tk.Label(new_action_frame, text="Due:", font=('Arial', 9), 
+                bg='#f0f0f0').pack(side='left')
+        self.new_due_var = tk.StringVar()
+        new_due_entry = tk.Entry(new_action_frame, textvariable=self.new_due_var, 
+                                font=('Arial', 9), width=10)
+        new_due_entry.pack(side='left', padx=(5, 10))
+        
+        add_btn = tk.Button(new_action_frame, text="+ Add", 
+                           command=self.add_manual_action,
+                           bg='#27ae60', fg='white', 
+                           font=('Arial', 8, 'bold'),
+                           padx=10, pady=2)
+        add_btn.pack(side='right', padx=5)
+        
         # Action items list with editing
         self.action_items_frame = tk.Frame(action_frame, bg='#f0f0f0')
         self.action_items_frame.pack(fill='x', pady=5)
@@ -313,6 +353,13 @@ class FullSidebarVoxVeratusGUI:
                                font=('Arial', 9, 'bold'),
                                padx=15, pady=5)
         refresh_btn.pack(side='left')
+        
+        ai_insights_btn = tk.Button(buttons_frame, text="🤖 AI Insights", 
+                                   command=self.open_ai_modal,
+                                   bg='#9b59b6', fg='white', 
+                                   font=('Arial', 9, 'bold'),
+                                   padx=15, pady=5)
+        ai_insights_btn.pack(side='left', padx=10)
         
         # === RIGHT PANEL (FULL WINDOW HEIGHT SIDEBAR) ===
         
@@ -838,6 +885,47 @@ class FullSidebarVoxVeratusGUI:
             self.results_text.delete(1.0, tk.END)
             self.results_text.insert(tk.END, summary)
             
+    def add_manual_action(self):
+        """Add a new manual action item"""
+        owner = self.new_owner_var.get().strip()
+        action = self.new_action_var.get().strip()
+        due = self.new_due_var.get().strip()
+        
+        if not owner or not action:
+            messagebox.showwarning("Missing Info", "Please enter both Owner and Action")
+            return
+            
+        # Create new action item
+        new_item = {
+            "owner": owner,
+            "action": action,
+            "due": due if due else None
+        }
+        
+        # Add to action items list
+        self.action_items.append(new_item)
+        
+        # Clear input fields
+        self.new_owner_var.set("")
+        self.new_action_var.set("")
+        self.new_due_var.set("")
+        
+        # Refresh the action items display
+        self.create_action_items_gui()
+        
+        # Update the summary display
+        self.refresh_display()
+        
+        messagebox.showinfo("Added", f"Action item added for {owner}")
+        
+    def remove_action_item(self, index):
+        """Remove an action item by index"""
+        if 0 <= index < len(self.action_items):
+            removed_item = self.action_items.pop(index)
+            self.create_action_items_gui()
+            self.refresh_display()
+            messagebox.showinfo("Removed", f"Removed action for {removed_item['owner']}")
+            
     def create_action_items_gui(self):
         """Create editable action items interface"""
         # Clear existing widgets
@@ -869,12 +957,27 @@ class FullSidebarVoxVeratusGUI:
             # Action entry
             action_var = tk.StringVar(value=item.get('action', ''))
             action_entry = tk.Entry(item_frame, textvariable=action_var, 
-                                   font=('Arial', 9), width=30)
-            action_entry.pack(side='left', padx=(5, 0), fill='x', expand=True)
+                                   font=('Arial', 9), width=25)
+            action_entry.pack(side='left', padx=(5, 5), fill='x', expand=True)
+            
+            # Due entry
+            due_var = tk.StringVar(value=item.get('due', '') or '')
+            due_entry = tk.Entry(item_frame, textvariable=due_var, 
+                                font=('Arial', 9), width=10)
+            due_entry.pack(side='left', padx=(5, 5))
+            
+            # Delete button
+            delete_btn = tk.Button(item_frame, text="✕", 
+                                  command=lambda idx=i: self.remove_action_item(idx),
+                                  bg='#e74c3c', fg='white', 
+                                  font=('Arial', 8, 'bold'),
+                                  padx=5, pady=1)
+            delete_btn.pack(side='right', padx=5)
             
             # Store references for later retrieval
             item['owner_var'] = owner_var
             item['action_var'] = action_var
+            item['due_var'] = due_var
             
     def update_action_items_from_gui(self):
         """Update action items from GUI entries"""
@@ -882,6 +985,8 @@ class FullSidebarVoxVeratusGUI:
             if 'owner_var' in item and 'action_var' in item:
                 item['owner'] = item['owner_var'].get()
                 item['action'] = item['action_var'].get()
+                if 'due_var' in item:
+                    item['due'] = item['due_var'].get() or None
     def format_time(self, seconds):
         """Format seconds as MM:SS"""
         minutes = int(seconds // 60)
@@ -902,6 +1007,148 @@ class FullSidebarVoxVeratusGUI:
                 messagebox.showerror("Save Error", f"Failed to save report:\n{str(e)}")
         else:
             messagebox.showwarning("No Data", "No analysis results to save")
+            
+    def open_ai_modal(self):
+        """Open interactive AI modal for reasoned insights"""
+        if not hasattr(self, 'last_result') or not self.transcript_segments:
+            messagebox.showwarning("No Data", "Run analysis first!")
+            return
+        
+        modal = tk.Toplevel(self.root)
+        modal.title("Vox AI: Reasoned Insights")
+        modal.geometry("700x600")
+        modal.configure(bg='#f0f0f0')
+        modal.transient(self.root)  # Modal behavior
+        modal.grab_set()  # Block parent
+        
+        # Header
+        header = tk.Label(modal, text="🤖 Ask Vox: Deduce & Analyze", 
+                          font=('Arial', 14, 'bold'), bg='#f0f0f0', fg='#2c3e50')
+        header.pack(pady=10)
+        
+        subtitle = tk.Label(modal, text="e.g., 'What risks from the lease talk?' or 'Summarize key decisions'", 
+                           font=('Arial', 10), bg='#f0f0f0', fg='#7f8c8d')
+        subtitle.pack(pady=(0, 10))
+        
+        # Chat history display
+        chat_frame = tk.Frame(modal, bg='#f0f0f0')
+        chat_frame.pack(fill='both', expand=True, padx=15, pady=10)
+        
+        self.ai_chat_text = tk.Text(chat_frame, font=('Arial', 11), bg='white', fg='black', 
+                                    wrap=tk.WORD, state='disabled', height=25)
+        ai_scroll = ttk.Scrollbar(chat_frame, orient='vertical', command=self.ai_chat_text.yview)
+        self.ai_chat_text.config(yscrollcommand=ai_scroll.set)
+        self.ai_chat_text.pack(side='left', fill='both', expand=True)
+        ai_scroll.pack(side='right', fill='y')
+        
+        # Input section
+        input_frame = tk.Frame(modal, bg='#f0f0f0')
+        input_frame.pack(fill='x', padx=15, pady=(0, 15))
+        
+        tk.Label(input_frame, text="Your Question:", font=('Arial', 10, 'bold'), 
+                bg='#f0f0f0').pack(anchor='w', pady=(0, 5))
+        
+        query_input_frame = tk.Frame(input_frame, bg='#f0f0f0')
+        query_input_frame.pack(fill='x')
+        
+        self.ai_query_var = tk.StringVar()
+        query_entry = tk.Entry(query_input_frame, textvariable=self.ai_query_var, 
+                              font=('Arial', 11), width=50)
+        query_entry.pack(side='left', fill='x', expand=True, padx=(0, 10))
+        query_entry.bind('<Return>', lambda e: self.query_ai())
+        
+        send_btn = tk.Button(query_input_frame, text="Ask Vox", command=self.query_ai, 
+                            bg='#e74c3c', fg='white', font=('Arial', 10, 'bold'), 
+                            padx=20, pady=5)
+        send_btn.pack(side='right')
+        
+        # Initial greeting
+        self.append_to_chat("Hey there! I'm Vox, your snarky meeting analyst. I've got the full transcript loaded and I'm ready to break it down with some detective-level reasoning. What's your burning question about this meeting?")
+        
+        query_entry.focus()
+        
+    def append_to_chat(self, message, is_user=False):
+        """Add message to AI chat with styling"""
+        self.ai_chat_text.config(state='normal')
+        
+        # Add timestamp and styling
+        prefix = "🧑 You" if is_user else "🤖 Vox"
+        self.ai_chat_text.insert(tk.END, f"{prefix}: ", "bold")
+        self.ai_chat_text.insert(tk.END, f"{message}\n\n")
+        
+        self.ai_chat_text.config(state='disabled')
+        self.ai_chat_text.see(tk.END)
+        
+        # Store in history
+        self.ai_history.append(f"{'User' if is_user else 'Vox'}: {message}")
+        
+    def query_ai(self):
+        """Query Ollama for reasoned response with personality"""
+        query = self.ai_query_var.get().strip()
+        if not query:
+            return
+        
+        self.append_to_chat(query, is_user=True)
+        self.ai_query_var.set("")  # Clear input
+        
+        # Show thinking indicator
+        self.ai_chat_text.config(state='normal')
+        self.ai_chat_text.insert(tk.END, "🤖 Vox: *thinking...*\n", "thinking")
+        self.ai_chat_text.config(state='disabled')
+        self.ai_chat_text.see(tk.END)
+        self.ai_chat_text.update()
+        
+        # Build context-aware prompt
+        history_str = "\n".join(self.ai_history[-6:])  # Last 6 exchanges
+        transcript = self.last_result['results']['transcript'][:2000]
+        analytics = self.last_result['analytics']
+        
+        full_prompt = f"""You are Vox, a witty, deductive meeting analyst with detective instincts and a coffee habit. You're like Sherlock Holmes meets a snarky business consultant.
+
+Previous conversation: {history_str}
+
+Meeting Context:
+- Transcript: {transcript}...
+- Analytics: {analytics['total_words']} words, {analytics['unique_speakers']} speakers, {analytics['average_sentiment']:.2f} sentiment
+- Segments: {len(self.transcript_segments)} conversation segments
+
+User Query: {query}
+
+Respond with your signature style:
+1. **Reasoning**: Step-by-step deduction (what the transcript implies, hidden patterns, risks)
+2. **Insights**: Key takeaways, recommendations, or red flags
+3. **Character**: Keep it concise but clever—add a quip or observation that shows personality
+
+Be helpful but entertaining. Think like a detective analyzing clues, not just summarizing text.
+
+Response:"""
+
+        try:
+            import ollama
+            response = ollama.chat(
+                model=self.engine.extraction_model,  # Reuse Llama3
+                messages=[{'role': 'user', 'content': full_prompt}],
+                options={'temperature': 0.7, 'num_ctx': 3000}  # Balanced creativity
+            )
+            
+            # Remove thinking indicator
+            self.ai_chat_text.config(state='normal')
+            self.ai_chat_text.delete("end-2l", "end-1l")  # Remove thinking line
+            self.ai_chat_text.config(state='disabled')
+            
+            ai_reply = response['message']['content'].strip()
+            self.append_to_chat(ai_reply)
+            
+        except Exception as e:
+            # Remove thinking indicator
+            self.ai_chat_text.config(state='normal')
+            self.ai_chat_text.delete("end-2l", "end-1l")
+            self.ai_chat_text.config(state='disabled')
+            
+            self.append_to_chat(f"Oops—brain fart on my end: {str(e)}. Try rephrasing or check if Ollama is running!")
+        
+        # Auto-scroll to bottom
+        self.ai_chat_text.see(tk.END)
 
 def main():
     """Launch full sidebar VoxVeratus GUI"""

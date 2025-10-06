@@ -438,7 +438,6 @@ Output ONLY the structured summary—no extras."""
             final_summary = final_result[0]["summary_text"]
             
             # Post-process: Clean meeting artifacts
-            import re
             final_summary = re.sub(r'^\w+:\s*"', '', final_summary)  # Remove speaker quotes
             final_summary = re.sub(r'\s+', ' ', final_summary).strip()  # Normalize spacing
             

@@ -45,6 +45,7 @@ class FullSidebarVoxVeratusGUI:
         self.action_items = []  # Store editable action items
         self.seeking = False  # Track if user is actively seeking
         self.ai_history = []  # Track AI chat for context
+        self.sync_counter = 0  # Counter for periodic sync recalibration
         self.speaker_names = {
             "SPEAKER_0": "Speaker 0", 
             "SPEAKER_1": "Speaker 1",
@@ -696,9 +697,11 @@ class FullSidebarVoxVeratusGUI:
                 else:
                     # Simple play from current position
                     pygame.mixer.music.play(start=self.current_position)
+                    self.play_start_time = time.time() - self.current_position  # Track actual start time
                     
                 self.play_btn.config(text="⏸ Pause")
                 self.is_playing = True
+                self.sync_counter = 0  # Reset sync counter on new play
                 
         except Exception as e:
             messagebox.showerror("Playback Error", f"Audio playback failed: {e}")
@@ -741,6 +744,13 @@ class FullSidebarVoxVeratusGUI:
             # Check if audio is actually playing
             if pygame.mixer.music.get_busy():
                 self.current_position += 0.1
+                self.sync_counter += 1
+                
+                # Periodic recalibration every 30 seconds (300 updates)
+                if self.sync_counter >= 300:
+                    self.current_position = time.time() - self.play_start_time
+                    self.sync_counter = 0
+                    print(f"Sync recalibrated at {self.current_position:.1f}s")
                 
                 # Update progress bar
                 if self.audio_length > 0:

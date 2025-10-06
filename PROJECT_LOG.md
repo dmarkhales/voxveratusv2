@@ -16,6 +16,50 @@ VoxVeratus v2 is an enterprise-grade audio analysis system that processes meetin
 
 ---
 
+## 🚀 NEXT PHASE: Live Transcription Implementation Strategy
+
+### **Phase 1: Core Live Engine** 
+**Objective**: Extend existing engine with streaming capabilities
+- Add streaming methods to `voxveratus_engine_v2_enterprise.py`
+- PyAudio + webrtcvad integration for mic capture
+- Chunked transcription pipeline (5-10s buffers)
+- Rolling diarization with embedding buffers
+- Incremental summary/action updates
+
+**Dependencies**: `pyaudio`, `webrtcvad`, `whisper-live`
+
+### **Phase 2: GUI Tabs**
+**Objective**: Add live interface without breaking file analysis
+- Implement `ttk.Notebook` with File/Live tabs
+- Live controls (Start/Stop recording)
+- Real-time transcript display (terminal-style)
+- Live summary and action items panels
+- Status indicators and audio level monitoring
+
+### **Phase 3: Polish & Testing**
+**Objective**: Enterprise-grade live transcription
+- Latency optimization (target 2-5s on GPU)
+- Error handling and graceful fallbacks
+- Multi-device microphone support
+- Save live sessions to file
+- Live export functionality
+- Configurable chunk sizes via GUI
+
+### **Technical Architecture**:
+```
+Live Audio → VAD → 5s Chunks → Whisper → Diarization → Analysis → Display
+     ↓         ↓        ↓         ↓         ↓           ↓         ↓
+  PyAudio  webrtcvad  Queue  Faster-W  SpeechBrain  Llama3   GUI Update
+```
+
+### **Expected Performance**:
+- **Latency**: 2-5 seconds (GPU), 5-10 seconds (CPU)
+- **Accuracy**: Same as file analysis (Faster-Whisper large-v3)
+- **Scalability**: Handles multi-hour live sessions
+- **Compatibility**: Works across all enterprise hardware
+
+---
+
 ## Development Timeline
 
 ### Phase 1: Initial Setup & GPU Issues (Sept 30, 2025)
